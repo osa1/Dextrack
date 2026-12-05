@@ -109,16 +109,19 @@ class DextrackApp extends Application.AppBase {
         // TODO: This assumes that the Dexcom device (e.g. phone) and the watch
         // are on same time zone.
 
-        if (dataMap[PROP_BGS] == null) {
+        var bgs = dataMap[PROP_BGS] as Lang.Array?;
 
-            // Not reading BG data yet, schedule as soon as possible
+        if (bgs == null || bgs.size() == 0) {
+
+            // Not reading BG data yet, or Dexcom has no readings. Schedule as
+            // soon as possible.
             var lastTemporalEventTime = Background.getLastTemporalEventTime();
             var nextEventTime = lastTemporalEventTime.add(FIVE_MINUTES);
             Background.registerForTemporalEvent(nextEventTime);
 
         } else {
 
-            var lastBgData = dataMap[PROP_BGS][NUM_BGS - 1];
+            var lastBgData = bgs[NUM_BGS - 1];
             var lastBgDataUnixMillis = lastBgData["ts"];
             var lastBgDataUnixSecs = lastBgDataUnixMillis / 1000;
             var nowUnixSecs = now.value();

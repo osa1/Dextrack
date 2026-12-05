@@ -396,7 +396,7 @@ class DextrackDrawable extends WatchUi.Drawable {
         }
 
         if (bgs == null || bgs.size() == 0) {
-            // TODO: Not sure when exactly this can happen, log it to debug later
+            // `bgs` is empty when Dexcom has no readings in the last 24 hours.
             if (errMsg == null) {
                 System.println("Empty bgs, no error");
                 var errText = "NO DATA";
@@ -538,7 +538,8 @@ class DextrackDrawable extends WatchUi.Drawable {
 
         var minuteWidth = GRAPH_WIDTH / 60;
 
-        for (var dotIdx = 0; dotIdx < NUM_BGS; dotIdx += 1) {
+        // `bgs` is empty when Dexcom has no readings.
+        for (var dotIdx = 0; dotIdx < bgs.size(); dotIdx += 1) {
             var bgData = bgs[dotIdx];
 
             if (bgData == null) {

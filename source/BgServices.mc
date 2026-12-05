@@ -179,6 +179,16 @@ class BgDataService extends System.ServiceDelegate {
 
         var lenData = data.size();
 
+        if (lenData == 0) {
+            // No readings in the requested time window, e.g. the phone was off
+            // for a long time or Share was just enabled. Keep the session and
+            // let the watch face show "NO DATA".
+            Background.exit({
+                PROP_BGS => []
+            });
+            return;
+        }
+
         var bgs = new [NUM_BGS];
 
         // From newer to older. Elements look like this:
@@ -193,7 +203,7 @@ class BgDataService extends System.ServiceDelegate {
         //
         var lastBgReadTs = 0;
         for (var i = 0; i < NUM_BGS; i += 1) {
-            if (i > lenData) {
+            if (i >= lenData) {
                 bgs[NUM_BGS - i - 1] = null;
                 continue;
             }

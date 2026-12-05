@@ -84,11 +84,22 @@ is easily done by running this command after cloning the git repo: (requires
 Python 3)
 
 ```
-$ ./tools/get_account_id.py <your Dexcom username> <your Dexcom password>
+$ ./tools/get_account_id.py <your Dexcom login> <your Dexcom password>
 ```
 
+`<your Dexcom login>` is what you use to sign in to Dexcom: your username,
+email, or phone number. Phone numbers need to be in international format with a
+leading `+` and the country code, e.g. `+447123456789`.
+
 This tool will print a line with 36 characters. This is your Dexcom account id.
-Copy this, and create the file `source/Secrets.mc` with contents:
+You can check that the account id and password work by printing your latest
+readings:
+
+```
+$ ./tools/get_bg_levels.py <your Dexcom account id> <your Dexcom password>
+```
+
+Copy the account id, and create the file `source/Secrets.mc` with contents:
 
 ```
 (:background)
@@ -102,8 +113,9 @@ Now you can compile the project as usual (see [Garmin's tutorial][1]), **using
 SDK version 7.3.0**, and copy the generated file (the one with extension
 `.prg`) to your watch (e.g. to `Primary/GARMIN/APPS`).
 
-**If you are in the US**, update "shareous1" in `get_account_id.py` and
-`source/Consts.mc` files to "share2".
+**If you are in the US**, update "shareous1" to "share2" in
+`tools/get_account_id.py`, `tools/get_bg_levels.py`, and
+`source/BgServices.mc`.
 
 [1]: https://developer.garmin.com/connect-iq/connect-iq-basics/getting-started/
 
