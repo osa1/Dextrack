@@ -48,8 +48,8 @@ class BgDataService extends System.ServiceDelegate {
         if (work == null || work.equals(WORK_LOGIN)) {
             System.println("---- Getting session id");
             requestSessionId(
-                Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
-                method(:loginJsonResponseCallback)
+                Communications.HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN,
+                method(:loginTextResponseCallback)
             );
         }
 
@@ -86,9 +86,10 @@ class BgDataService extends System.ServiceDelegate {
     // `HTTP_RESPONSE_CONTENT_TYPE_JSON` or `HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN`
     // has changed back and forth over time, and the simulator and the watch
     // don't always agree. The rejected one fails with -400
-    // (`INVALID_HTTP_BODY_IN_NETWORK_RESPONSE`). So we try JSON first, and
-    // retry as text if JSON gets -400. `loginResponseCallback` handles the
-    // session id with or without the double quotes.
+    // (`INVALID_HTTP_BODY_IN_NETWORK_RESPONSE`). So we try text first (the
+    // one that works on the watch as of December 2026), and retry as JSON if
+    // text gets -400. `loginResponseCallback` handles the session id with or
+    // without the double quotes.
     (:background_method)
     function requestSessionId(
         responseType as Communications.HttpResponseContentType,
@@ -113,14 +114,14 @@ class BgDataService extends System.ServiceDelegate {
     }
 
     (:background_method)
-    function loginJsonResponseCallback(responseCode as Lang.Number, data as Lang.String) as Void {
+    function loginTextResponseCallback(responseCode as Lang.Number, data as Lang.String) as Void {
         // NB. All return paths in this function should call `Background.exit`,
         // or make a request whose callback does.
 
         if (responseCode == Communications.INVALID_HTTP_BODY_IN_NETWORK_RESPONSE) {
-            System.println("-- BgDataService.loginJsonResponseCallback: -400, retrying as text");
+            System.println("-- BgDataService.loginTextResponseCallback: -400, retrying as JSON");
             requestSessionId(
-                Communications.HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN,
+                Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
                 method(:loginResponseCallback)
             );
             return;
