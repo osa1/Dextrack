@@ -16,30 +16,29 @@ eating decisions!**
 
 1. Last blood glucose reading obtained from Dexcom share.
 
-   This shows a message (instead of a glucose level) when the last reading is
-   more than 10 minutes old.
+   Shown in red below 80 mg/dl, in blue above 200 mg/dl, and dimmed when the
+   last reading is more than 10 minutes old.
 
-2. Current time and date
+2. Blood glucose change rate, based on the last two readings.
 
-3. Last hour of glucose levels, plotted in a graph.
+   "-0.2/m" in the screenshot means that between the last two readings, the bg
+   level was dropping 0.2 mg/dl per minute. Shown in the same color as (1).
 
-   - Blue line: 200 mg/dl
-   - Red line: 80 mg/dl
-   - Gray line: in the middle, 140 mg/dl
+3. When the last reading was done, as reported by Dexcom, and when the next
+   request to Dexcom share will be done.
 
-4. Indicates when the last reading was done, as reported by Dexcom. "-1m" in
-   the screenshot means the shown bg level (132 mg/dl) was read by Dexcom 1
-   minute ago.
-
-   When this number (ignoring the minus sign) is less than 5, you don't need to
+   "2m ago" in the screenshot means the shown bg level (132 mg/dl) was read by
+   Dexcom 2 minutes ago. When this number is less than 5, you don't need to
    check your phone or Dexcom device for a more recent reading, as Dexcom reads
-   every 5 minutes.
+   every 5 minutes. When it's larger than 5, it's possible that your phone or
+   Dexcom device will show a more recent reading. It's shown in orange when the
+   last reading is more than 10 minutes old.
 
-   When this number (ignoring the minus sign) is larger than 5, then it's
-   possible that your phone or Dexcom device will show a more recent reading.
+   When there is an error, or during the login sequence, a message about what
+   the watch face is doing is shown in orange instead.
 
-5. Indicates when the next request to Dexcom share will be done, to read more
-   recent numbers.
+   "next in 3m" is when the next request to Dexcom share will be done, to read
+   more recent numbers. In the last minute it counts down in seconds.
 
    An important limitation to be aware of is Garmin SDK requires at least 5
    minutes between HTTP requests. This means once we get the recent numbers
@@ -59,16 +58,21 @@ eating decisions!**
    reading at 14:10, but starting from 14:15 we will always show the most
    recent reading, with only a few seconds delay.
 
-6. Blood glucose change rate, based on the last two readings.
+4. Last hour of glucose levels, plotted in a graph, the latest on the right.
 
-   "-0.3/m" in the screenshot means that between the last two readings, the bg
-   level was dropping 0.3 mg/dl per minute.
+   - Green band: target range, 80 to 200 mg/dl
+   - Blue line: 200 mg/dl
+   - Red line: 80 mg/dl
+   - Dashed gray line: in the middle, 140 mg/dl
 
-7. Watch battery level
+   Readings below 80 mg/dl are shown in red, and above 200 mg/dl in blue.
 
-When there is an error and during the login sequence, (1) shows a message on
-what the device is doing, and a number in parens for when the next update will
-be done.
+5. Current time and date. The time follows the watch's 12/24-hour setting.
+
+6. Current weather, as synced from the phone, in the watch's temperature
+   units.
+
+7. Watch battery level. Shown in red at 20% and below.
 
 ## Installation
 
