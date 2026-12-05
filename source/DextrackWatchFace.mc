@@ -12,14 +12,12 @@ using Toybox.Test;
 const FIVE_MINUTES = new Time.Duration(5 * 60);
 
 class DextrackWatchFace extends WatchUi.WatchFace {
-    private var dextrackDrawable;
-    private var inLowPowerMode = false;
+    private var dextrackDrawable as DextrackDrawable?;
+    private var inLowPowerMode as Lang.Boolean = false;
 
     function initialize() {
         Sys.println("-- DextrackWatchFace.initialize");
         WatchFace.initialize();
-
-        dextrackDrawable = View.findDrawableById("Dextrack");
 
         maybeStartTemporalEvent();
     }
@@ -29,6 +27,7 @@ class DextrackWatchFace extends WatchUi.WatchFace {
         // Sys.println("-- DextrackWatchFace.onLayout");
 
         setLayout(Rez.Layouts.WatchFace(dc));
+        dextrackDrawable = findDrawableById("Dextrack") as DextrackDrawable?;
     }
 
     // Called when this View is brought to the foreground. Restore the state of
@@ -47,23 +46,14 @@ class DextrackWatchFace extends WatchUi.WatchFace {
         // Call the parent onUpdate function to redraw the layout.
         View.onUpdate(dc);
 
-        // At least in the sim, `initialize`, `onUpdate`, and `draw` methods
-        // seem to be racing or running concurrently, so we don't assume that
-        // `initialize` has been run to completion here.
-        if (dextrackDrawable != null) {
-            dextrackDrawable.onPartialUpdate(dc);
-        }
-
         maybeStartTemporalEvent();
     }
 
+    // Called every second in low power mode. (In high power mode `onUpdate`
+    // is called every second instead.)
     function onPartialUpdate(dc as Graphics.Dc) as Void {
-        // Sys.println("-- DextractWatchFace.onPartialUpdate");
-        if (inLowPowerMode) {
-            // See comments in `onUpdate` on these null checks.
-            if (dextrackDrawable != null) {
-                dextrackDrawable.onPartialUpdate(dc);
-            }
+        if (inLowPowerMode && dextrackDrawable != null) {
+            dextrackDrawable.onPartialUpdate(dc);
         }
 
         maybeStartTemporalEvent();
@@ -77,14 +67,12 @@ class DextrackWatchFace extends WatchUi.WatchFace {
 
     // Terminate any active timers and prepare for slow updates.
     function onEnterSleep() as Void {
-        // Sys.println("-- DextrackWatchFace.onEnterSleep");
         inLowPowerMode = true;
     }
 
     // The user has just looked at their watch. Timers and animations may be
     // started here.
     function onExitSleep() as Void {
-        // Sys.println("-- DextrackWatchFace.onExitSleep");
         inLowPowerMode = false;
     }
 

@@ -1,36 +1,123 @@
+// Draws the watch face: weather and battery at the top, the current glucose
+// level and its change rate, the last hour of readings, and the time and
+// date.
+//
+// The layout is for the 240x240 round screen of fenix 7S Pro. Positions below
+// are in pixels.
+
 using Toybox.Application;
+using Toybox.Background;
+using Toybox.Graphics;
 using Toybox.Lang;
+using Toybox.Math;
 using Toybox.System;
+using Toybox.Time;
 using Toybox.Time.Gregorian;
 using Toybox.WatchUi;
-
-const GRAPH_HEIGHT = 40;
+using Toybox.Weather;
 
 // Store one hour of readings, one reading every 5 minutes.
 (:background)
 const NUM_BGS = 12;
 
-// X axis will have 125 minutes: last 120 minutes of readings, and 5 more
-// minutes to slide the graph to the left while waiting for the next reading.
-// To keep things simple a minute takes one pixel.
-const GRAPH_WIDTH = 125;
+// A reading older than this is stale: it's shown dimmed, with a warning.
+const STALE_SECS = 10 * 60;
+
+// Glucose levels (mg/dL) of the graph lines. Readings below `BG_LOW` and above
+// `BG_HIGH` are shown in color.
+const BG_LOW = 80;
+const BG_MID = 140;
+const BG_HIGH = 200;
+
+// Glucose range (mg/dL) of the graph. Readings outside of the range are drawn
+// at the top or bottom edge.
+const GRAPH_MIN_BG = 40;
+const GRAPH_MAX_BG = 260;
+
+// Graph area: the last hour of readings, the latest on the right.
+const GRAPH_X = 20;
+const GRAPH_Y = 122;
+const GRAPH_W = 200;
+const GRAPH_H = 46;
+
+// Vertical positions.
+const STATUS_CENTER_Y = 25;
+const BG_BASELINE_Y = 88;
+const CAPTION_CENTER_Y = 108;
+const TIME_BASELINE_Y = 213;
+const DATE_CENTER_Y = 225;
+
+// The caption leaves out the countdown to the next update when the whole line
+// would be wider than this, e.g. with a long error message.
+const CAPTION_MAX_WIDTH = 220;
+
+// The glucose level and the change rate are drawn in the largest of these font
+// sizes that fits in the screen's width at the row's height.
+const BG_FONT_SIZES = [64, 60, 56, 52, 48];
+
+// The time is drawn in the largest of these font sizes that fits between the
+// graph and the date.
+const TIME_FONT_SIZES = [60, 56, 54, 52, 50];
+
+// Minimum space between the graph and the top of the time's digits.
+const TIME_GAP = 4;
+
+// Keep the glucose row and the time this far from the screen's edge.
+const EDGE_MARGIN = 4;
+
+// Separator line between the glucose level and the change rate.
+const SEPARATOR_GAP = 8;
+const SEPARATOR_WIDTH = 2;
+
+// Height of digits relative to the font's ascent, in Roboto.
+const DIGIT_HEIGHT_RATIO = 0.77;
+
+// The display has 64 colors: each channel is one of 0x00, 0x55, 0xAA, 0xFF.
+const COLOR_PRIMARY = 0xFFFFFF;
+const COLOR_SECONDARY = 0xAAAAAA;
+const COLOR_DIM = 0x555555;
+const COLOR_BG_LOW = 0xFF5555;
+const COLOR_BG_HIGH = 0x00AAFF;
+const COLOR_WARNING = 0xFFAA00;
+const COLOR_TARGET_BAND = 0x005500;
+const COLOR_LOW_BATTERY = 0xFF5555;
+
+// Battery level (%) at and below which the battery is shown in red.
+const LOW_BATTERY = 20;
+
+// Weather icons are drawn on a 16x14 grid, scaled by this.
+const ICON_SCALE = 1.25;
+
+// Weather icons.
+const ICON_SUN = 0;
+const ICON_PARTLY_CLOUDY = 1;
+const ICON_CLOUD = 2;
+const ICON_RAIN = 3;
+const ICON_SNOW = 4;
+const ICON_STORM = 5;
+const ICON_FOG = 6;
 
 class DextrackDrawable extends WatchUi.Drawable {
-    private var m_weekResourceArray, m_monthResourceArray;
-    private var hhmmWidth;
+    private var m_weekResourceArray as Lang.Array<Lang.ResourceId>;
 
-    private var largeFont;
-    private var smallFont;
+    // Current glucose level and its change rate, in `BG_FONT_SIZES`.
+    private var bgFonts as Lang.Array<Graphics.FontType>;
+    // Time, in `TIME_FONT_SIZES`.
+    private var timeFonts as Lang.Array<Graphics.FontType>;
+    // Weather, battery, reading age and next update, and the unit of the
+    // change rate.
+    private var mediumFont as Graphics.FontType;
+    // Date.
+    private var smallFont as Graphics.FontType;
 
-    // Position of the next event time text. Partial update handler uses this
-    // position to render the time until next event. Updated by `draw`.
-    private var nextEventTimeTextWidth;
-    private var nextEventTimeTextX;
-    private var nextEventTimeTextY;
+    // The caption's status text and color from the last `draw`, and the
+    // countdown to the next update drawn last. `onPartialUpdate` uses these to
+    // redraw the caption when the countdown changes.
+    private var captionStatus as Lang.String = "";
+    private var captionStatusColor as Lang.Number = COLOR_SECONDARY;
+    private var captionNext as Lang.String = "";
 
     function initialize(params) {
-        // System.println("-- TimeDrawable.initialize");
-
         Drawable.initialize(params);
 
         m_weekResourceArray = [
@@ -43,538 +130,625 @@ class DextrackDrawable extends WatchUi.Drawable {
             Rez.Strings.Sat
         ];
 
-        m_monthResourceArray = [
-            Rez.Strings.Jan,
-            Rez.Strings.Feb,
-            Rez.Strings.Mar,
-            Rez.Strings.Apr,
-            Rez.Strings.May,
-            Rez.Strings.Jun,
-            Rez.Strings.Jul,
-            Rez.Strings.Aug,
-            Rez.Strings.Sep,
-            Rez.Strings.Oct,
-            Rez.Strings.Nov,
-            Rez.Strings.Dec
+        bgFonts = [];
+        for (var i = 0; i < BG_FONT_SIZES.size(); i += 1) {
+            bgFonts.add(loadFont(BG_FONT_SIZES[i], Graphics.FONT_NUMBER_HOT));
+        }
+        timeFonts = [];
+        for (var i = 0; i < TIME_FONT_SIZES.size(); i += 1) {
+            timeFonts.add(loadFont(TIME_FONT_SIZES[i], Graphics.FONT_NUMBER_HOT));
+        }
+        mediumFont = loadFont(20, Graphics.FONT_SMALL);
+        smallFont = loadFont(15, Graphics.FONT_XTINY);
+    }
+
+    // Roboto Condensed Bold at the given pixel size, or the fallback system
+    // font if the device doesn't have scalable fonts.
+    private function loadFont(size as Lang.Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
+        if (Graphics has :getVectorFont) {
+            var font = Graphics.getVectorFont({:face => "RobotoCondensedBold", :size => size});
+            if (font != null) {
+                return font;
+            }
+        }
+        return fallback;
+    }
+
+    function draw(dc as Graphics.Dc) as Void {
+        dc.clearClip();
+        dc.setColor(COLOR_PRIMARY, Graphics.COLOR_BLACK);
+        dc.clear();
+        if (dc has :setAntiAlias) {
+            dc.setAntiAlias(true);
+        }
+
+        var app = Application.getApp();
+        var bgs = app.getProperty(PROP_BGS) as Lang.Array?;
+        var errMsg = app.getProperty(PROP_ERROR_MSG);
+        var nowSecs = Time.now().value();
+
+        // `bgs` is ordered from older to newer, and has `null`s for missing
+        // readings at the start.
+        var last = null;
+        var prev = null;
+        if (bgs != null && bgs.size() > 0) {
+            last = bgs[bgs.size() - 1];
+            if (bgs.size() > 1) {
+                prev = bgs[bgs.size() - 2];
+            }
+        }
+
+        var lastAgeSecs = null;
+        if (last != null) {
+            lastAgeSecs = nowSecs - last["ts"] / 1000;
+        }
+        var stale = lastAgeSecs == null || lastAgeSecs >= STALE_SECS;
+
+        drawStatusRow(dc);
+        drawGlucose(dc, last, prev, stale);
+        drawCaption(dc, errMsg, last, lastAgeSecs, stale, nowSecs);
+        drawGraph(dc, bgs, nowSecs, stale);
+        drawTimeAndDate(dc);
+    }
+
+    // Called every second in low power mode. Redraws the caption when the
+    // countdown to the next update changes, so that the last minute before an
+    // update counts down in seconds.
+    function onPartialUpdate(dc as Graphics.Dc) as Void {
+        var next = nextUpdateText(Time.now().value());
+        if (next.equals(captionNext)) {
+            return;
+        }
+
+        dc.setClip(0, CAPTION_CENTER_Y - 12, dc.getWidth(), 24);
+        dc.setColor(COLOR_PRIMARY, Graphics.COLOR_BLACK);
+        dc.clear();
+        if (dc has :setAntiAlias) {
+            dc.setAntiAlias(true);
+        }
+        drawCaptionText(dc, next);
+        dc.clearClip();
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Weather and battery
+    ////////////////////////////////////////////////////////////////////////////
+
+    private function drawStatusRow(dc as Graphics.Dc) as Void {
+        var iconWidth = 16 * ICON_SCALE;
+
+        var battery = System.getSystemStats().battery;
+        var batteryText = battery.toNumber().toString() + "%";
+        var batteryWidth = 20 + 4 + dc.getTextWidthInPixels(batteryText, mediumFont);
+
+        var weather = currentWeather();
+        var weatherWidth = 0;
+        if (weather != null) {
+            weatherWidth = dc.getTextWidthInPixels(weather[1], mediumFont);
+            if (weather[0] != null) {
+                weatherWidth += iconWidth + 4;
+            }
+        }
+
+        var totalWidth = batteryWidth;
+        if (weatherWidth > 0) {
+            totalWidth += weatherWidth + 16;
+        }
+        var x = (dc.getWidth() - totalWidth) / 2;
+
+        if (weather != null) {
+            dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+            if (weather[0] != null) {
+                drawWeatherIcon(dc, x, STATUS_CENTER_Y - 7 * ICON_SCALE, weather[0]);
+                x += iconWidth + 4;
+            }
+            dc.drawText(x, STATUS_CENTER_Y, mediumFont, weather[1],
+                Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+            x += dc.getTextWidthInPixels(weather[1], mediumFont) + 16;
+        }
+
+        if (battery <= LOW_BATTERY) {
+            dc.setColor(COLOR_LOW_BATTERY, Graphics.COLOR_TRANSPARENT);
+        } else {
+            dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+        }
+        var glyphY = STATUS_CENTER_Y - 5;
+        dc.setPenWidth(1);
+        dc.drawRectangle(x, glyphY, 18, 10);
+        dc.fillRectangle(x + 2, glyphY + 2, Math.round(battery * 14 / 100.0).toNumber(), 6);
+        dc.fillRectangle(x + 18, glyphY + 3, 2, 4);
+        dc.drawText(x + 20 + 4, STATUS_CENTER_Y, mediumFont, batteryText,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+    }
+
+    // Returns `[icon, temperature text]`, or `null` when weather is not
+    // available. `icon` is one of `ICON_*`, or `null` for unknown conditions.
+    private function currentWeather() as Lang.Array? {
+        if (!(Toybox has :Weather)) {
+            return null;
+        }
+
+        var conditions = Weather.getCurrentConditions();
+        if (conditions == null || conditions.temperature == null) {
+            return null;
+        }
+
+        // Always in Celsius.
+        var temperature = conditions.temperature.toFloat();
+        if (System.getDeviceSettings().temperatureUnits == System.UNIT_STATUTE) {
+            temperature = temperature * 9.0 / 5.0 + 32.0;
+        }
+
+        return [
+            weatherIcon(conditions.condition),
+            Math.round(temperature).toNumber().toString() + "°"
+        ];
+    }
+
+    private function weatherIcon(condition) as Lang.Number? {
+        if (condition == null) {
+            return null;
+        }
+
+        var sun = [
+            Weather.CONDITION_CLEAR,
+            Weather.CONDITION_MOSTLY_CLEAR,
+            Weather.CONDITION_FAIR
+        ];
+        var partlyCloudy = [
+            Weather.CONDITION_PARTLY_CLOUDY,
+            Weather.CONDITION_PARTLY_CLEAR,
+            Weather.CONDITION_THIN_CLOUDS
+        ];
+        var cloud = [
+            Weather.CONDITION_MOSTLY_CLOUDY,
+            Weather.CONDITION_CLOUDY,
+            Weather.CONDITION_WINDY
+        ];
+        var rain = [
+            Weather.CONDITION_RAIN,
+            Weather.CONDITION_SCATTERED_SHOWERS,
+            Weather.CONDITION_UNKNOWN_PRECIPITATION,
+            Weather.CONDITION_LIGHT_RAIN,
+            Weather.CONDITION_HEAVY_RAIN,
+            Weather.CONDITION_LIGHT_SHOWERS,
+            Weather.CONDITION_SHOWERS,
+            Weather.CONDITION_HEAVY_SHOWERS,
+            Weather.CONDITION_CHANCE_OF_SHOWERS,
+            Weather.CONDITION_DRIZZLE,
+            Weather.CONDITION_CLOUDY_CHANCE_OF_RAIN,
+            Weather.CONDITION_FREEZING_RAIN
+        ];
+        var snow = [
+            Weather.CONDITION_SNOW,
+            Weather.CONDITION_WINTRY_MIX,
+            Weather.CONDITION_HAIL,
+            Weather.CONDITION_LIGHT_SNOW,
+            Weather.CONDITION_HEAVY_SNOW,
+            Weather.CONDITION_LIGHT_RAIN_SNOW,
+            Weather.CONDITION_HEAVY_RAIN_SNOW,
+            Weather.CONDITION_RAIN_SNOW,
+            Weather.CONDITION_ICE,
+            Weather.CONDITION_CHANCE_OF_SNOW,
+            Weather.CONDITION_CHANCE_OF_RAIN_SNOW,
+            Weather.CONDITION_CLOUDY_CHANCE_OF_SNOW,
+            Weather.CONDITION_CLOUDY_CHANCE_OF_RAIN_SNOW,
+            Weather.CONDITION_FLURRIES,
+            Weather.CONDITION_SLEET,
+            Weather.CONDITION_ICE_SNOW
+        ];
+        var storm = [
+            Weather.CONDITION_THUNDERSTORMS,
+            Weather.CONDITION_SCATTERED_THUNDERSTORMS,
+            Weather.CONDITION_CHANCE_OF_THUNDERSTORMS,
+            Weather.CONDITION_TORNADO,
+            Weather.CONDITION_SQUALL,
+            Weather.CONDITION_HURRICANE,
+            Weather.CONDITION_TROPICAL_STORM
+        ];
+        var fog = [
+            Weather.CONDITION_FOG,
+            Weather.CONDITION_HAZY,
+            Weather.CONDITION_MIST,
+            Weather.CONDITION_DUST,
+            Weather.CONDITION_SMOKE,
+            Weather.CONDITION_SAND,
+            Weather.CONDITION_SANDSTORM,
+            Weather.CONDITION_VOLCANIC_ASH,
+            Weather.CONDITION_HAZE
         ];
 
-        largeFont = WatchUi.loadResource(Rez.Fonts.LargeFont);
-        smallFont = WatchUi.loadResource(Rez.Fonts.SmallFont);
-    }
-
-    function draw(dc) {
-        // System.println("-- TimeDrawable.draw");
-
-        dc.clearClip();
-        dc.clear();
-
-        var now = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
-
-        var timeWidth = drawTime(dc, now);
-        drawDate(dc, now);
-        drawBattery(dc, timeWidth);
-        drawBgStuff(dc);
-    }
-
-    function onPartialUpdate(dc) {
-        // System.println("-- TimeDrawable.onPartialUpdate");
-
-        partialUpdateTime(dc);
-        partialUpdateBgStuff(dc);
-    }
-
-    function partialUpdateTime(dc) {
-
-        ////////////////////////////////////////////////////////////////////////////////////////////
-        // Clear clip area
-        ////////////////////////////////////////////////////////////////////////////////////////////
-
-        var largeFontHeight = dc.getFontHeight(largeFont);
-        var smallFontHeight = dc.getFontHeight(smallFont);
-
-        var screenWidth = dc.getWidth();
-        var screenHeight = screenWidth;
-        var halfScreenWidth = screenWidth / 2;
-        var halfScreenHeight = screenHeight / 2;
-
-        var clipStartY = halfScreenHeight + (largeFontHeight / 2) - smallFontHeight - 13;
-        var clipHeight = smallFontHeight;
-
-        var clipStartX = halfScreenWidth + (hhmmWidth / 2);
-        var clipWidth = 20; // enough for "ss" in small font
-
-        dc.setClip(clipStartX, clipStartY, clipWidth, clipHeight);
-        dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);
-        dc.clear();
-
-        // Fill the clip, for debugging
-        // dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_WHITE);
-        // dc.fillRectangle(clipStartX, clipStartY, clipWidth, clipHeight);
-
-        ////////////////////////////////////////////////////////////////////////////////////////////
-        // Render second
-        ////////////////////////////////////////////////////////////////////////////////////////////
-
-        var sec = System.getClockTime().sec;
-        var secStr = sec.format("%02d");
-
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
-        dc.drawText(clipStartX, clipStartY, smallFont, secStr, Graphics.TEXT_JUSTIFY_LEFT);
-    }
-
-    function partialUpdateBgStuff(dc) {
-        var nowSecs = Time.now().value();
-
-        var nextTemporalEventTime = Background.getTemporalEventRegisteredTime();
-        if (nextTemporalEventTime == null) {
-            return;
+        if (sun.indexOf(condition) != -1) {
+            return ICON_SUN;
+        } else if (partlyCloudy.indexOf(condition) != -1) {
+            return ICON_PARTLY_CLOUDY;
+        } else if (cloud.indexOf(condition) != -1) {
+            return ICON_CLOUD;
+        } else if (rain.indexOf(condition) != -1) {
+            return ICON_RAIN;
+        } else if (snow.indexOf(condition) != -1) {
+            return ICON_SNOW;
+        } else if (storm.indexOf(condition) != -1) {
+            return ICON_STORM;
+        } else if (fog.indexOf(condition) != -1) {
+            return ICON_FOG;
         }
-
-        var nextEventTimeSecs = nextTemporalEventTime.value();
-        var nextEventTimeLeftSecs = nextEventTimeSecs - nowSecs;
-
-        if (nextEventTimeLeftSecs > 60) {
-            return;
-        }
-
-        var nextEventTimeText = Lang.format("$1$s", [nextEventTimeLeftSecs]);
-        var newNextEventTimeTextWidth = dc.getTextWidthInPixels(nextEventTimeText, smallFont);
-
-        var clipStartX;
-        var clipWidth;
-        if (newNextEventTimeTextWidth > nextEventTimeTextWidth) {
-            clipStartX = nextEventTimeTextX - newNextEventTimeTextWidth / 2;
-            clipWidth = newNextEventTimeTextWidth;
-        } else {
-            clipStartX = nextEventTimeTextX - nextEventTimeTextWidth / 2;
-            clipWidth = nextEventTimeTextWidth;
-        }
-
-        nextEventTimeTextWidth = newNextEventTimeTextWidth;
-
-        var smallFontHeight = dc.getFontHeight(smallFont);
-        var clipStartY = nextEventTimeTextY;
-        var clipHeight = smallFontHeight;
-
-        // System.println(Lang.format("  clipStartX = $1$, clipStartY = $2$, clipWidth = $3$, clipHeight = $4$", [clipStartX, clipStartY, clipWidth, clipHeight]));
-
-        dc.setClip(clipStartX, clipStartY, clipWidth, clipHeight);
-        dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);
-        dc.clear();
-
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
-        dc.drawText(nextEventTimeTextX, nextEventTimeTextY, smallFont, nextEventTimeText, Graphics.TEXT_JUSTIFY_LEFT);
+        return null;
     }
 
-    function drawTime(dc, now) {
-        var largeFontHeight = dc.getFontHeight(largeFont);
-
-        var hrStr = now.hour.format("%02d");
-        var minStr = now.min.format("%02d");
-
-        var screenWidth = dc.getWidth();
-        var halfScreenWidth = screenWidth / 2;
-
-        var hrWidth = dc.getTextWidthInPixels(hrStr, largeFont);
-        var mnWidth = dc.getTextWidthInPixels(minStr, largeFont);
-        var timeWidth = hrWidth + mnWidth;
-        hhmmWidth = timeWidth;
-
-        var timeX = halfScreenWidth - (timeWidth / 2);
-        var timeY = halfScreenWidth - (largeFontHeight / 2);
-
-        // Draw hour
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
-        dc.drawText(
-            timeX,
-            timeY,
-            largeFont,
-            hrStr,
-            Graphics.TEXT_JUSTIFY_LEFT
-        );
-
-        // Draw minute
-        dc.setColor(Graphics.COLOR_BLUE, Graphics.COLOR_BLACK);
-        dc.drawText(
-            timeX + hrWidth,
-            timeY,
-            largeFont,
-            minStr,
-            Graphics.TEXT_JUSTIFY_LEFT
-        );
-
-        return timeWidth;
-    }
-
-    function drawDate(dc, now) {
-        var screenWidth = dc.getWidth();
-        var halfScreenWidth = screenWidth / 2;
-
-        var dayOfWeekStr = WatchUi.loadResource(m_weekResourceArray[now.day_of_week - 1]).toUpper();
-        var monthStr = WatchUi.loadResource(m_monthResourceArray[now.month - 1]).toUpper();
-        var dayStr = now.day.toString();
-
-        // var dateStr = Lang.format("$1$$2$", [now.day, monthStr]);
-
-        // TODO: I don't understand why I need `-15` here, but
-        // `largeFontHeight` seems to be larger than the text height
-        var largeFontHeight = dc.getFontHeight(largeFont);
-        var dateY = halfScreenWidth + (largeFontHeight / 2) - 15;
-        var dayWidth = dc.getTextWidthInPixels(dayStr, smallFont);
-        var monthWidth = dc.getTextWidthInPixels(monthStr, smallFont);
-        var dayOfWeekWidth = dc.getTextWidthInPixels(dayOfWeekStr, smallFont);
-        var totalDateTextWidth = dayWidth + monthWidth + dayOfWeekWidth;
-
-        // 3 words, 4 spaces
-        var spaceWidth = (GRAPH_WIDTH - totalDateTextWidth) / 4;
-        var totalDateWidth = totalDateTextWidth;
-        if (spaceWidth > 0) {
-            totalDateWidth += spaceWidth * 4;
-        }
-
-        // graphStart
-        var dateX = (screenWidth - GRAPH_WIDTH) / 2;
-
-        // Draw day
-        dc.setColor(Graphics.COLOR_YELLOW, Graphics.COLOR_BLACK);
-        dc.drawText(
-            dateX +  spaceWidth,
-            dateY,
-            smallFont,
-            dayStr,
-            Graphics.TEXT_JUSTIFY_LEFT
-        );
-
-        // Draw month
-        dc.setColor(Graphics.COLOR_YELLOW, Graphics.COLOR_BLACK);
-        dc.drawText(
-            dateX + dayWidth + (2 * spaceWidth),
-            dateY,
-            smallFont,
-            monthStr,
-            Graphics.TEXT_JUSTIFY_LEFT
-        );
-
-        // Draw background for day of week
-        // dc.setColor(Graphics.COLOR_DK_GREEN, Graphics.COLOR_DK_GREEN);
-        // dc.fillRoundedRectangle(
-        //     dateX + dc.getTextWidthInPixels(dateStr, m_dayOfWeekFont),
-        //     dateY,
-        //     dc.getTextWidthInPixels(dayOfWeekStr, m_dayOfWeekFont) + 6,
-        //     smallFontHeight,
-        //     2
-        // );
-
-        // Draw day of week
-        dc.setColor(Graphics.COLOR_GREEN, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(
-            dateX + dayWidth + monthWidth + (3 * spaceWidth),
-            dateY,
-            smallFont,
-            dayOfWeekStr,
-            Graphics.TEXT_JUSTIFY_LEFT
-        );
-    }
-
-    function drawBattery(dc, timeWidth) {
-        var smallFontHeight = dc.getFontHeight(smallFont);
-
-        var screenWidth = dc.getWidth();
-        var halfScreenWidth = screenWidth / 2;
-
-        var batteryIconWidth = dc.getTextWidthInPixels("100%", smallFont);
-        var batteryIconHeight = smallFontHeight - 4;
-
-        var batteryLevelFloat = System.getSystemStats().battery;
-        var batteryLevel = Math.floor(batteryLevelFloat).toLong();
-
-        // Center the battery icon in the space right of HHMM
-        var batteryIconMaxWidth = halfScreenWidth - (timeWidth / 2);
-
-        // Battery on right:
-        // var batteryX = halfScreenWidth + (timeWidth / 2) + ((batteryIconMaxWidth - batteryIconWidth) / 2);
-
-        // Battery on left:
-        var batteryX = (batteryIconMaxWidth - batteryIconWidth) / 2;
-
-        var batteryY = halfScreenWidth - 10;
-
-        var batteryColor;
-        if (batteryLevel <= 25) {
-            batteryColor = Graphics.COLOR_RED;
-        } else if (batteryLevel <= 50) {
-            batteryColor = Graphics.COLOR_YELLOW;
-        } else {
-            batteryColor = Graphics.COLOR_DK_GREEN;
-        }
-
-        // Draw battery frame body
-        dc.setColor(batteryColor, Graphics.COLOR_TRANSPARENT);
+    // Draws a weather icon with top left corner at (x, y), in the current
+    // color. The icon is on a 16x14 grid scaled by `ICON_SCALE`.
+    private function drawWeatherIcon(dc as Graphics.Dc, x as Lang.Numeric, y as Lang.Numeric, icon as Lang.Number) as Void {
+        var s = ICON_SCALE;
         dc.setPenWidth(2);
-
-        dc.drawRoundedRectangle(
-            batteryX,
-            batteryY,
-            batteryIconWidth - 5,
-            batteryIconHeight,
-            2
-        );
-
-        // Draw battery head
-        dc.fillRoundedRectangle(
-            batteryX + batteryIconWidth - 4,
-            batteryY + 5,
-            3,
-            batteryIconHeight - 10,
-            2
-        );
-
-        var batteryTotalFillWidth = batteryIconWidth - 12;
-        var batteryFillWidth = (batteryTotalFillWidth.toDouble() * batteryLevelFloat) / 100.0;
-
-        // Draw filler
-        dc.fillRectangle(
-            batteryX + 3,
-            batteryY + 3,
-            batteryFillWidth,
-            batteryIconHeight - 7
-        );
-
-        // Draw battery percentage text
-        var batteryLevelStr = Lang.format("$1$%", [batteryLevel]);
-        var batteryLevelStrWidth = dc.getTextWidthInPixels(batteryLevelStr, smallFont);
-        dc.setColor(batteryColor, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(
-            batteryX + ((batteryIconWidth - batteryLevelStrWidth) / 2),
-            batteryY + smallFontHeight - 4,
-            smallFont,
-            batteryLevelStr,
-            Graphics.TEXT_JUSTIFY_LEFT
-        );
-    }
-
-    function drawBgStuff(dc) {
-        var app = Application.getApp();
-
-        var screenHeight = dc.getHeight();
-        var screenWidth = dc.getWidth();
-
-        var bgs = app.getProperty(PROP_BGS) as Lang.Array<Lang.Number>;
-        var nowSecs = Time.now().value();
-
-        drawGraph(dc, bgs, nowSecs);
-
-        ////////////////////////////////////////////////////////////////////////////////////////////
-        // Draw current BG, or error message
-        ////////////////////////////////////////////////////////////////////////////////////////////
-
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-
-        var nextEventTimeText;
-        var nextTemporalEventTime = Background.getTemporalEventRegisteredTime();
-        if (nextTemporalEventTime == null) {
-            nextEventTimeText = "NA";
+        if (icon == ICON_SUN) {
+            drawSun(dc, x + 8 * s, y + 7 * s, 3 * s, 7 * s);
+        } else if (icon == ICON_PARTLY_CLOUDY) {
+            drawSun(dc, x + 6 * s, y + 5 * s, 3 * s, 0);
+            // Cut the cloud out of the sun.
+            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
+            drawCloud(dc, x + 2 * s, y + 3 * s, 1);
+            dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+            drawCloud(dc, x + 2 * s, y + 3 * s, 0);
+        } else if (icon == ICON_CLOUD) {
+            drawCloud(dc, x, y + 1 * s, 0);
+        } else if (icon == ICON_FOG) {
+            dc.fillRectangle(x + 2 * s, y + 3 * s, 12 * s, 2);
+            dc.fillRectangle(x + 3 * s, y + 7 * s, 10 * s, 2);
+            dc.fillRectangle(x + 2 * s, y + 11 * s, 12 * s, 2);
         } else {
-            var nextEventTimeSecs = nextTemporalEventTime.value();
-            var nextEventTimeLeftSecs = nextEventTimeSecs - nowSecs;
-
-            if (nextEventTimeLeftSecs < 60) {
-                nextEventTimeText = Lang.format("$1$s", [nextEventTimeLeftSecs]);
+            // Precipitation: a cloud with rain, snow, or lightning below.
+            drawCloud(dc, x, y - 2 * s, 0);
+            if (icon == ICON_RAIN) {
+                for (var i = 0; i < 3; i += 1) {
+                    var dropX = x + (5 + 4 * i) * s;
+                    dc.drawLine(dropX, y + 11 * s, dropX - 1 * s, y + 14 * s);
+                }
+            } else if (icon == ICON_SNOW) {
+                for (var i = 0; i < 3; i += 1) {
+                    dc.fillRectangle(x + (4 + 4 * i) * s, y + (11 + (i % 2)) * s, 2 * s, 2 * s);
+                }
             } else {
-                nextEventTimeText = Lang.format("$1$m", [nextEventTimeLeftSecs / 60]);
+                dc.fillPolygon([
+                    [x + 9 * s, y + 9 * s],
+                    [x + 6 * s, y + 13 * s],
+                    [x + 8 * s, y + 13 * s],
+                    [x + 7 * s, y + 16 * s],
+                    [x + 11 * s, y + 11 * s],
+                    [x + 9 * s, y + 11 * s],
+                    [x + 10 * s, y + 9 * s]
+                ]);
+            }
+        }
+        dc.setPenWidth(1);
+    }
+
+    // Draws a cloud on a 16x12 grid scaled by `ICON_SCALE`, with top left
+    // corner at (x, y), made `grow` pixels larger on each side.
+    private function drawCloud(dc as Graphics.Dc, x as Lang.Numeric, y as Lang.Numeric, grow as Lang.Number) as Void {
+        var s = ICON_SCALE;
+        dc.fillCircle(x + 5 * s, y + 7 * s, 3 * s + grow);
+        dc.fillCircle(x + 9 * s, y + 5 * s, 4 * s + grow);
+        dc.fillCircle(x + 12 * s, y + 7 * s, 3 * s + grow);
+        dc.fillRectangle(x + 5 * s - grow, y + 7 * s, 7 * s + 2 * grow, 4 * s + grow);
+    }
+
+    // Draws a sun centered at (cx, cy) with radius `r`, and 8 rays ending
+    // `rayEnd` pixels from the center (no rays when `rayEnd` is 0).
+    private function drawSun(dc as Graphics.Dc, cx as Lang.Numeric, cy as Lang.Numeric, r as Lang.Numeric, rayEnd as Lang.Numeric) as Void {
+        dc.fillCircle(cx, cy, r);
+        if (rayEnd == 0) {
+            return;
+        }
+        for (var i = 0; i < 8; i += 1) {
+            var angle = i * Math.PI / 4;
+            var dx = Math.cos(angle);
+            var dy = Math.sin(angle);
+            dc.drawLine(
+                cx + dx * (r + 2), cy + dy * (r + 2),
+                cx + dx * rayEnd, cy + dy * rayEnd);
+        }
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Current glucose and change rate
+    ////////////////////////////////////////////////////////////////////////////
+
+    private function drawGlucose(dc as Graphics.Dc, last, prev, stale as Lang.Boolean) as Void {
+        var bgText = "---";
+        var color = COLOR_DIM;
+        if (last != null) {
+            bgText = (last["bg"] as Lang.Number).toString();
+            if (!stale) {
+                color = colorForBg(last["bg"]);
             }
         }
 
-        var largeFontHeight = dc.getFontHeight(largeFont);
-        var smallFontHeight = dc.getFontHeight(smallFont);
-        var timeDrawableHeight = largeFontHeight + smallFontHeight;
+        // Change rate between the last two readings, per minute.
+        var rateText = null;
+        if (!stale && prev != null) {
+            var dtSecs = (last["ts"] - prev["ts"]) / 1000;
+            if (dtSecs > 0) {
+                var rate = ((last["bg"] - prev["bg"]).toDouble() * 60.0) / dtSecs.toDouble();
+                rateText = formatRate(rate);
+            }
+        }
 
-        var errMsg = app.getProperty(PROP_ERROR_MSG);
+        // The glucose level and the change rate are the same size, as large as
+        // fits, centered together with a separator line between them. The
+        // unit of the rate is smaller.
+        var unitWidth = dc.getTextWidthInPixels("/m", mediumFont);
+        var font = bgFonts[bgFonts.size() - 1];
+        for (var i = 0; i < bgFonts.size(); i += 1) {
+            var candidate = bgFonts[i];
+            var digitTopY = BG_BASELINE_Y - digitHeight(candidate);
+            var rowWidth = glucoseRowWidth(dc, candidate, bgText, rateText, unitWidth);
+            if (rowWidth <= screenWidthAt(dc, digitTopY) - 2 * EDGE_MARGIN) {
+                font = candidate;
+                break;
+            }
+        }
+
+        var bgWidth = dc.getTextWidthInPixels(bgText, font);
+        var x = (dc.getWidth() - glucoseRowWidth(dc, font, bgText, rateText, unitWidth)) / 2;
+
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+        drawTextOnBaseline(dc, x, BG_BASELINE_Y, font, bgText);
+
+        if (rateText != null) {
+            // Separator: three quarters of the height of the digits, centered
+            // on them.
+            var height = digitHeight(font);
+            var separatorX = x + bgWidth + SEPARATOR_GAP;
+            dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+            dc.fillRectangle(separatorX, BG_BASELINE_Y - height * 7 / 8, SEPARATOR_WIDTH, height * 3 / 4);
+
+            var rateX = separatorX + SEPARATOR_WIDTH + SEPARATOR_GAP;
+            var rateWidth = dc.getTextWidthInPixels(rateText, font);
+            dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+            drawTextOnBaseline(dc, rateX, BG_BASELINE_Y, font, rateText);
+            drawTextOnBaseline(dc, rateX + rateWidth + 1, BG_BASELINE_Y, mediumFont, "/m");
+        }
+    }
+
+    // Width of the glucose level in `font`, plus the separator and the change
+    // rate when there's a change rate.
+    private function glucoseRowWidth(dc as Graphics.Dc, font as Graphics.FontType, bgText as Lang.String, rateText as Lang.String?, unitWidth as Lang.Number) as Lang.Number {
+        var width = dc.getTextWidthInPixels(bgText, font);
+        if (rateText != null) {
+            width += SEPARATOR_GAP * 2 + SEPARATOR_WIDTH + dc.getTextWidthInPixels(rateText, font) + 1 + unitWidth;
+        }
+        return width;
+    }
+
+    // Approximate height of digits in `font`.
+    private function digitHeight(font as Graphics.FontType) as Lang.Number {
+        return (Graphics.getFontAscent(font) * DIGIT_HEIGHT_RATIO).toNumber();
+    }
+
+    // Width of the round screen at height `y`.
+    private function screenWidthAt(dc as Graphics.Dc, y as Lang.Numeric) as Lang.Number {
+        var r = dc.getWidth() / 2.0;
+        var dy = r - y;
+        if (dy >= r || dy <= -r) {
+            return 0;
+        }
+        return (2 * Math.sqrt(r * r - dy * dy)).toNumber();
+    }
+
+    // Formats a change rate with one decimal and a sign, e.g. "+1.2", "-0.3".
+    private function formatRate(rate as Lang.Double) as Lang.String {
+        var tenths = Math.round(rate * 10.0).toNumber();
+        if (tenths == 0) {
+            return "0.0";
+        }
+        var sign = tenths > 0 ? "+" : "-";
+        var abs = tenths.abs();
+        return sign + (abs / 10).toString() + "." + (abs % 10).toString();
+    }
+
+    // Draws the line below the glucose level: how old the last reading is, or
+    // an error message, and when the next update will be.
+    private function drawCaption(dc as Graphics.Dc, errMsg, last, lastAgeSecs, stale as Lang.Boolean, nowSecs as Lang.Number) as Void {
+        var status = "";
+        var statusColor = COLOR_WARNING;
         if (errMsg != null) {
-            drawLine1_2(dc, errMsg, timeDrawableHeight);
-            drawLine2_2_nextEventTime(dc, nextEventTimeText, timeDrawableHeight);
-        }
-
-        if (bgs == null || bgs.size() == 0) {
-            // `bgs` is empty when Dexcom has no readings in the last 24 hours.
-            if (errMsg == null) {
-                System.println("Empty bgs, no error");
-                var errText = "NO DATA";
-                var textWidth = dc.getTextWidthInPixels(errText, smallFont);
-                var textX = (screenWidth - textWidth) / 2;
-                var textY = ((screenHeight - timeDrawableHeight - smallFontHeight) / 2) - 10;
-                dc.drawText(textX, textY, smallFont, errText, Graphics.TEXT_JUSTIFY_LEFT);
-            }
-            return;
-        }
-
-        var lastReadUnixMillis = bgs[bgs.size() - 1]["ts"];
-        var lastReadUnixSecs = lastReadUnixMillis / 1000;
-        var diffSecs = nowSecs - lastReadUnixSecs;
-        var diffMins = diffSecs / 60;
-
-        if (errMsg == null) {
-            // Show the current BG, but only if it's recent enough. Currently
-            // we consider less than 10 minutes old as recent.
-            if (diffSecs < 10 * 60) {
-                var bgText = bgs[NUM_BGS - 1]["bg"].toString();
-                var textWidth = dc.getTextWidthInPixels(bgText, largeFont);
-                var textX = (screenWidth - textWidth) / 2;
-                var textY = ((screenHeight - timeDrawableHeight - largeFontHeight) / 2) - 10;
-                dc.drawText(textX, textY, largeFont, bgText, Graphics.TEXT_JUSTIFY_LEFT);
-
-                // Show how long ago the shown bg was read
-                if (diffMins != 0) {
-                    var diffMinsText = Lang.format("-$1$m", [diffMins]);
-                    var diffMinsTextWidth = dc.getTextWidthInPixels(diffMinsText, smallFont);
-                    var diffMinsTextX = textX - diffMinsTextWidth - 10;
-                    var diffMinsTextY = textY + largeFontHeight - smallFontHeight - 12 - smallFontHeight + 5;
-                    dc.drawText(diffMinsTextX, diffMinsTextY, smallFont, diffMinsText, Graphics.TEXT_JUSTIFY_LEFT);
-                }
-
-                // Show time until next request
-                nextEventTimeTextWidth = dc.getTextWidthInPixels(nextEventTimeText, smallFont);
-                nextEventTimeTextX = textX - nextEventTimeTextWidth - 10;
-                nextEventTimeTextY = textY + largeFontHeight - smallFontHeight - 12;
-                dc.drawText(nextEventTimeTextX, nextEventTimeTextY, smallFont, nextEventTimeText, Graphics.TEXT_JUSTIFY_LEFT);
-
-                // Show bg change rate
-                var prevBg = bgs[NUM_BGS - 2];
-                if (prevBg != null) {
-                    var prevBg_ = prevBg["bg"];
-                    var prevBgUnixMillis = prevBg["ts"];
-                    var prevBgUnixSecs = prevBgUnixMillis / 1000;
-                    var bgDiff = bgs[NUM_BGS - 1]["bg"] - prevBg_;
-                    var dt = lastReadUnixSecs - prevBgUnixSecs;
-                    var rate = (bgDiff.toDouble() * 60.0) / dt.toDouble();
-                    // System.println(Lang.format("bgDiff = $1$, dt = $2$, rate = $3$", [bgDiff, dt, rate]));
-
-                    var sign = "";
-                    if (rate > 0) {
-                        sign = "+";
-                    }
-
-                    var rateStr = rate.toString();
-                    if (rate == 0.0) {
-                        rateStr = "0";
-                    } else if (rate < 0.0 && rateStr.length() > 4) {
-                        rateStr = rateStr.substring(0, 4); // includes '-'
-                    } else if (rate > 0.0 && rateStr.length() > 3) {
-                        rateStr = rateStr.substring(0, 3);
-                    }
-
-                    var rateText = Lang.format("$1$$2$/m", [sign, rateStr]);
-                    var rateTextX = textX + textWidth + 5;
-                    var rateTextY = textY + largeFontHeight - smallFontHeight - 12;
-                    dc.drawText(rateTextX, rateTextY, smallFont, rateText, Graphics.TEXT_JUSTIFY_LEFT);
-                }
-            } else {
-                drawLine1_2(dc, "REQ. RECENT DATA", timeDrawableHeight);
-                drawLine2_2_nextEventTime(dc, nextEventTimeText, timeDrawableHeight);
+            status = errMsg.toString();
+        } else if (last == null) {
+            status = "No data";
+        } else {
+            status = formatDuration(lastAgeSecs) + " ago";
+            if (!stale) {
+                statusColor = COLOR_SECONDARY;
             }
         }
+
+        captionStatus = status;
+        captionStatusColor = statusColor;
+        drawCaptionText(dc, nextUpdateText(nowSecs));
     }
 
-    function drawLine1_2(dc, text, timeDrawableHeight) {
-        var screenHeight = dc.getHeight();
-        var screenWidth = dc.getWidth();
+    // When the next update will be: " · next in 3m", " · next in 42s", or
+    // " · updating". Empty when no update is scheduled.
+    private function nextUpdateText(nowSecs as Lang.Number) as Lang.String {
+        var nextEventTime = Background.getTemporalEventRegisteredTime();
+        if (!(nextEventTime instanceof Time.Moment)) {
+            return "";
+        }
 
-        var smallFontHeight = dc.getFontHeight(smallFont);
-
-        var textWidth = dc.getTextWidthInPixels(text, smallFont);
-        var textX = (screenWidth - textWidth) / 2;
-        var textY = (((screenHeight - timeDrawableHeight) / 2) - smallFontHeight) - 10;
-        dc.drawText(textX, textY, smallFont, text, Graphics.TEXT_JUSTIFY_LEFT);
+        var secsLeft = nextEventTime.value() - nowSecs;
+        if (secsLeft <= 0) {
+            return " · updating";
+        } else if (secsLeft < 60) {
+            return " · next in " + secsLeft.toString() + "s";
+        }
+        return " · next in " + ((secsLeft + 59) / 60).toString() + "m";
     }
 
-    function drawLine2_2_nextEventTime(dc, text, timeDrawableHeight) {
-        var screenHeight = dc.getHeight();
-        var screenWidth = dc.getWidth();
+    // Draws `captionStatus` followed by `next`, centered. Leaves out `next`
+    // when the line doesn't fit.
+    private function drawCaptionText(dc as Graphics.Dc, next as Lang.String) as Void {
+        captionNext = next;
 
-        nextEventTimeTextWidth = dc.getTextWidthInPixels(text, smallFont);
-        nextEventTimeTextX = (screenWidth - nextEventTimeTextWidth) / 2;
-        nextEventTimeTextY = ((screenHeight - timeDrawableHeight) / 2) - 10;
-        dc.drawText(nextEventTimeTextX, nextEventTimeTextY, smallFont, text, Graphics.TEXT_JUSTIFY_LEFT);
+        var statusWidth = dc.getTextWidthInPixels(captionStatus, mediumFont);
+        var nextWidth = dc.getTextWidthInPixels(next, mediumFont);
+        if (statusWidth + nextWidth > CAPTION_MAX_WIDTH) {
+            next = "";
+            nextWidth = 0;
+        }
+        var x = (dc.getWidth() - statusWidth - nextWidth) / 2;
+
+        dc.setColor(captionStatusColor, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(x, CAPTION_CENTER_Y, mediumFont, captionStatus,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(x + statusWidth, CAPTION_CENTER_Y, mediumFont, next,
+            Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
-    function drawGraph(dc, bgs, nowSecs) {
-        var screenHeight = dc.getHeight();
-        var screenWidth = dc.getWidth();
-        var graphStart = (screenWidth - GRAPH_WIDTH) / 2;
+    // Formats a duration as "<1m", "12m", or "3h".
+    private function formatDuration(secs) as Lang.String {
+        if (secs < 60) {
+            return "<1m";
+        }
+        var mins = secs / 60;
+        if (mins < 60) {
+            return mins.toString() + "m";
+        }
+        return (mins / 60).toString() + "h";
+    }
 
-        ////////////////////////////////////////////////////////////////////////////////////////////
-        // Draw graph lines
-        ////////////////////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    // Graph
+    ////////////////////////////////////////////////////////////////////////////
 
-        var largeFontHeight = dc.getFontHeight(largeFont);
-        var smallFontHeight = dc.getFontHeight(smallFont);
-        var timeDrawableHeight = largeFontHeight + smallFontHeight;
+    private function drawGraph(dc as Graphics.Dc, bgs as Lang.Array?, nowSecs as Lang.Number, stale as Lang.Boolean) as Void {
+        var highY = graphY(BG_HIGH);
+        var midY = graphY(BG_MID);
+        var lowY = graphY(BG_LOW);
 
-        // Upper line
-        dc.setColor(Graphics.COLOR_BLUE, Graphics.COLOR_BLUE);
-        var upperY = (screenHeight / 2) + (timeDrawableHeight / 2);
-        dc.drawLine(graphStart, upperY, graphStart + GRAPH_WIDTH, upperY);
+        // Target range
+        dc.setColor(COLOR_TARGET_BAND, Graphics.COLOR_TRANSPARENT);
+        dc.fillRectangle(GRAPH_X, highY, GRAPH_W, lowY - highY);
 
-        // Lower line
-        dc.setColor(Graphics.COLOR_RED, Graphics.COLOR_RED);
-        var lowerY = upperY + GRAPH_HEIGHT;
-        dc.drawLine(graphStart, lowerY, graphStart + GRAPH_WIDTH, lowerY);
+        // High and low lines
+        dc.setColor(COLOR_BG_HIGH, Graphics.COLOR_TRANSPARENT);
+        dc.fillRectangle(GRAPH_X, highY, GRAPH_W, 1);
+        dc.setColor(COLOR_BG_LOW, Graphics.COLOR_TRANSPARENT);
+        dc.fillRectangle(GRAPH_X, lowY, GRAPH_W, 1);
 
-        // Mid line
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_LT_GRAY);
-        dc.drawLine(graphStart, upperY + 20, graphStart + GRAPH_WIDTH, upperY + 20);
+        // Dashed middle line
+        dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+        for (var x = GRAPH_X; x < GRAPH_X + GRAPH_W; x += 4) {
+            dc.fillRectangle(x, midY, 2, 1);
+        }
 
-        ////////////////////////////////////////////////////////////////////////////////////////////
-        // Draw points
-        ////////////////////////////////////////////////////////////////////////////////////////////
-
+        // Readings
         if (bgs == null) {
-            // System.println("bgs == null, returning");
             return;
         }
-
-        // Timestamp (in seconds) to the left end of the graph
-        var graphLeftSecs = nowSecs - (60 * 60); // one hour
-
-        var minuteWidth = GRAPH_WIDTH / 60;
-
-        // `bgs` is empty when Dexcom has no readings.
-        for (var dotIdx = 0; dotIdx < bgs.size(); dotIdx += 1) {
-            var bgData = bgs[dotIdx];
-
-            if (bgData == null) {
+        for (var i = 0; i < bgs.size(); i += 1) {
+            var reading = bgs[i];
+            if (reading == null) {
                 continue;
             }
 
-            var bg = bgData["bg"];
-            var bgTs = bgData["ts"];
-            var bgTsSecs = bgTs / 1000;
-            var diffSecs = bgTsSecs - graphLeftSecs;
-            var diffMins = Math.round(diffSecs.toDouble() / 60.0).toLong();
-            var dotX = graphStart + (diffMins * minuteWidth);
-
-            // System.println(Lang.format(
-            //     "bgTs = $1$, bgTsSecs = $2$, diffSecs = $3$, dotX = $4$",
-            //     [bgTs, bgTsSecs, diffSecs, dotX]
-            // ));
-
-            if (dotX < graphStart) {
+            var ageSecs = nowSecs - reading["ts"] / 1000;
+            if (ageSecs > 3600) {
                 continue;
             }
+            if (ageSecs < 0) {
+                // Clocks of the watch and the Dexcom device may disagree a bit.
+                ageSecs = 0;
+            }
 
-            if (bg < 80) {
-                dc.setColor(Graphics.COLOR_RED, Graphics.COLOR_RED);
-                var dotY = lowerY;
-                dc.fillPolygon([[dotX - 3, dotY], [dotX, dotY + 4], [dotX + 3, dotY]]);
-            } else if (bg > 200) {
-                dc.setColor(Graphics.COLOR_DK_BLUE, Graphics.COLOR_DK_BLUE);
-                var dotY = upperY;
-                dc.fillPolygon([[dotX - 3, dotY], [dotX, dotY - 4], [dotX + 3, dotY]]);
+            var bg = reading["bg"];
+            var x = GRAPH_X + ((3600 - ageSecs) * GRAPH_W) / 3600;
+            var y = graphY(bg);
+
+            if (stale) {
+                dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
             } else {
-                dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_WHITE);
-                var dotY = (upperY + GRAPH_HEIGHT) - Math.round((GRAPH_HEIGHT.toDouble() / 120.0) * (bg - 80).toDouble()).toLong();
-                dc.fillRectangle(dotX, dotY, 5, 5);
+                dc.setColor(colorForBg(bg), Graphics.COLOR_TRANSPARENT);
+            }
+            dc.fillRectangle(x - 2, y - 2, 5, 5);
+        }
+    }
+
+    // Y coordinate of a glucose level in the graph.
+    private function graphY(bg as Lang.Number) as Lang.Number {
+        if (bg < GRAPH_MIN_BG) {
+            bg = GRAPH_MIN_BG;
+        } else if (bg > GRAPH_MAX_BG) {
+            bg = GRAPH_MAX_BG;
+        }
+        return GRAPH_Y + GRAPH_H - ((bg - GRAPH_MIN_BG) * GRAPH_H) / (GRAPH_MAX_BG - GRAPH_MIN_BG);
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Time and date
+    ////////////////////////////////////////////////////////////////////////////
+
+    private function drawTimeAndDate(dc as Graphics.Dc) as Void {
+        var centerX = dc.getWidth() / 2;
+
+        var clock = System.getClockTime();
+        var hour = clock.hour;
+        var timeText;
+        if (System.getDeviceSettings().is24Hour) {
+            timeText = hour.format("%02d") + ":" + clock.min.format("%02d");
+        } else {
+            hour = hour % 12;
+            if (hour == 0) {
+                hour = 12;
+            }
+            timeText = hour.toString() + ":" + clock.min.format("%02d");
+        }
+
+        // Largest size whose digits don't overlap the graph, and fit in the
+        // screen's width at the bottom of the digits.
+        var timeFont = timeFonts[timeFonts.size() - 1];
+        var maxTimeWidth = screenWidthAt(dc, TIME_BASELINE_Y) - 2 * EDGE_MARGIN;
+        for (var i = 0; i < timeFonts.size(); i += 1) {
+            var candidate = timeFonts[i];
+            var digitTopY = TIME_BASELINE_Y - digitHeight(candidate);
+            if (digitTopY >= GRAPH_Y + GRAPH_H + TIME_GAP
+                    && dc.getTextWidthInPixels(timeText, candidate) <= maxTimeWidth) {
+                timeFont = candidate;
+                break;
             }
         }
+
+        dc.setColor(COLOR_PRIMARY, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(centerX, TIME_BASELINE_Y - Graphics.getFontAscent(timeFont), timeFont, timeText,
+            Graphics.TEXT_JUSTIFY_CENTER);
+
+        // Day of week and day of month, e.g. "SAT 5".
+        var now = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
+        var dayOfWeek = (WatchUi.loadResource(m_weekResourceArray[(now.day_of_week as Lang.Number) - 1]) as Lang.String).toUpper();
+        var dateText = dayOfWeek + " " + now.day.toString();
+
+        dc.setColor(COLOR_SECONDARY, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(centerX, DATE_CENTER_Y, smallFont, dateText,
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Helpers
+    ////////////////////////////////////////////////////////////////////////////
+
+    private function colorForBg(bg as Lang.Number) as Lang.Number {
+        if (bg < BG_LOW) {
+            return COLOR_BG_LOW;
+        } else if (bg > BG_HIGH) {
+            return COLOR_BG_HIGH;
+        }
+        return COLOR_PRIMARY;
+    }
+
+    // Draws text with its left end at `x` and its baseline at `baselineY`, so
+    // that texts in different sizes line up at the bottom.
+    private function drawTextOnBaseline(dc as Graphics.Dc, x as Lang.Numeric, baselineY as Lang.Number, font as Graphics.FontType, text as Lang.String) as Void {
+        dc.drawText(x, baselineY - Graphics.getFontAscent(font), font, text, Graphics.TEXT_JUSTIFY_LEFT);
     }
 }
