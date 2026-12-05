@@ -110,8 +110,9 @@ const DEX_PASSWORD = "<your Dexcom password>";
 ```
 
 Now you can compile the project as usual (see [Garmin's tutorial][1]), **using
-SDK version 7.3.0**, and copy the generated file (the one with extension
-`.prg`) to your watch (e.g. to `Primary/GARMIN/APPS`).
+SDK version 9.3.0** with up-to-date device files from the SDK Manager, and copy
+the generated file (the one with extension `.prg`) to your watch (e.g. to
+`Primary/GARMIN/APPS`).
 
 **If you are in the US**, update "shareous1" to "share2" in
 `tools/get_account_id.py`, `tools/get_bg_levels.py`, and

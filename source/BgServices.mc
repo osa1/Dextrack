@@ -1,7 +1,8 @@
 // Implements temporal event handling (background services).
 
 using Toybox.Application;
-using Toybox.Lang;
+using Toybox.Communications;
+import Toybox.Lang;
 using Toybox.System;
 
 // UNUSED: This endpoint is used to get an account id. Since account id never
@@ -46,31 +47,9 @@ class BgDataService extends System.ServiceDelegate {
 
         if (work == null || work.equals(WORK_LOGIN)) {
             System.println("---- Getting session id");
-            Communications.makeWebRequest(
-                DEXCOM_LOGIN_ENDPOINT,
-                {
-                    "accountId" => DEX_ACCOUNT_ID,
-                    "password" => DEX_PASSWORD,
-                    "applicationId" => DEXCOM_APPLICATION_ID,
-                },
-                {
-                    :method => Communications.HTTP_REQUEST_METHOD_POST,
-                    :headers => {
-                        "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
-                    },
-                    // Note: this used to be
-                    // `HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN` because even
-                    // though the content type is `application/json`, the
-                    // content was just a string (in double quotes), which
-                    // Garmin SDK did not accept as a valid JSON. The SDK
-                    // started accepting it at some point, but I'm not sure if
-                    // that was intentional, as a string at the top level is
-                    // not a JSON document, the top-level JSON should be an
-                    // object. Leaving this note here in case it gets
-                    // broken/fixed again later.
-                    :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-                },
-                method(:loginResponseCallback)
+            requestSessionId(
+                Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
+                method(:loginJsonResponseCallback)
             );
         }
 
@@ -99,6 +78,55 @@ class BgDataService extends System.ServiceDelegate {
         // else {
         //     System.println(Lang.format("Unexpected WORK: $1$", [work]));
         // }
+    }
+
+    // The login endpoint responds with Content-Type `application/json`, but
+    // the body is just the session id as a JSON string (in double quotes), not
+    // an object or array. Whether Garmin accepts that with
+    // `HTTP_RESPONSE_CONTENT_TYPE_JSON` or `HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN`
+    // has changed back and forth over time, and the simulator and the watch
+    // don't always agree. The rejected one fails with -400
+    // (`INVALID_HTTP_BODY_IN_NETWORK_RESPONSE`). So we try JSON first, and
+    // retry as text if JSON gets -400. `loginResponseCallback` handles the
+    // session id with or without the double quotes.
+    (:background_method)
+    function requestSessionId(
+        responseType as Communications.HttpResponseContentType,
+        callback as Method(responseCode as Number, data as Dictionary or String or Null) as Void
+    ) as Void {
+        Communications.makeWebRequest(
+            DEXCOM_LOGIN_ENDPOINT,
+            {
+                "accountId" => DEX_ACCOUNT_ID,
+                "password" => DEX_PASSWORD,
+                "applicationId" => DEXCOM_APPLICATION_ID,
+            },
+            {
+                :method => Communications.HTTP_REQUEST_METHOD_POST,
+                :headers => {
+                    "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
+                },
+                :responseType => responseType
+            },
+            callback
+        );
+    }
+
+    (:background_method)
+    function loginJsonResponseCallback(responseCode as Lang.Number, data as Lang.String) as Void {
+        // NB. All return paths in this function should call `Background.exit`,
+        // or make a request whose callback does.
+
+        if (responseCode == Communications.INVALID_HTTP_BODY_IN_NETWORK_RESPONSE) {
+            System.println("-- BgDataService.loginJsonResponseCallback: -400, retrying as text");
+            requestSessionId(
+                Communications.HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN,
+                method(:loginResponseCallback)
+            );
+            return;
+        }
+
+        loginResponseCallback(responseCode, data);
     }
 
     (:background_method)
