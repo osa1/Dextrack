@@ -16,8 +16,17 @@ eating decisions!**
 
 1. Last blood glucose reading obtained from Dexcom share.
 
-   Shown in red below 80 mg/dl, in blue above 200 mg/dl, and dimmed when the
-   last reading is more than 10 minutes old.
+   Shown in red below 80 mg/dl, and in blue above 200 mg/dl.
+
+   The reading is not shown when the last request to Dexcom share failed, or
+   when the reading is 10 minutes old or older. In its place, a message in
+   orange says why:
+
+   - The error from the last request, e.g. "BLE unavailable" when the phone
+     is not connected, or what the watch face is doing during the login
+     sequence.
+   - "REQ. RECENT DATA" when the last reading is 10 minutes old or older.
+   - "No data" when Dexcom share has no readings.
 
 2. Blood glucose change rate, based on the last two readings.
 
@@ -32,10 +41,7 @@ eating decisions!**
    check your phone or Dexcom device for a more recent reading, as Dexcom reads
    every 5 minutes. When it's larger than 5, it's possible that your phone or
    Dexcom device will show a more recent reading. It's shown in orange when the
-   last reading is more than 10 minutes old.
-
-   When there is an error, or during the login sequence, a message about what
-   the watch face is doing is shown in orange instead.
+   last reading is 10 minutes old or older.
 
    "next in 3m" is when the next request to Dexcom share will be done, to read
    more recent numbers. In the last minute it counts down in seconds.
